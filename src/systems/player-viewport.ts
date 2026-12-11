@@ -6,7 +6,7 @@
 
 import * as THREE from "three";
 import { createViewport, type Viewport } from "./viewport";
-import type { CameraRailSystem } from "./camera-rail";
+import { lerpKeyValues, type CameraRailSystem } from "./camera-rail";
 
 export interface PlayerViewport extends Viewport {
   /** Set camera position along the rail (t ∈ [0, 1]) */
@@ -36,7 +36,34 @@ export function createPlayerViewport(
     fov: rail.fov,
     near: 0.05,
     far: 400,
+    // Applied per frame rather than per setProgress: the offset is in pixels,
+    // so it must follow the canvas size when the preview card is resized.
+    onFrame: () => {
+      applyFrame(currentProgress);
+    },
   });
+
+  /**
+   * Shift the view sideways by the keys' `frame` (lerped across keys), as
+   * neocore-online does, so the subject sits where the site puts it:
+   * -1 left edge … 1 right edge, without rotating the camera. neocore skips
+   * this under 860px wide (text takes the full line there); the preview
+   * always applies it, as it stands in for the desktop layout.
+   */
+  function applyFrame(t: number) {
+    const camera = viewport.camera;
+    const points = rail.controlPoints;
+    const frame = points.some((p) => p.frame !== undefined)
+      ? lerpKeyValues(points.map((p) => p.frame ?? 0), t)
+      : 0;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    if (frame && w && h) {
+      camera.setViewOffset(w, h, (-frame * w) / 2, 0, w, h);
+    } else if (camera.view) {
+      camera.clearViewOffset();
+    }
+  }
 
   const pose = {
     position: new THREE.Vector3(),

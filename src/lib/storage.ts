@@ -46,7 +46,7 @@ interface StorageSchema {
 
 const CURRENT_VERSIONS: Record<StorageKey, number> = {
   "railbird:splatUrl": 1,
-  "railbird:cameraRail": 2,
+  "railbird:cameraRail": 3,
 };
 
 /** Upgrade steps per key: MIGRATIONS[key][v] turns version v data into v + 1. */
@@ -55,6 +55,7 @@ const MIGRATIONS: Partial<
 > = {
   "railbird:cameraRail": {
     1: migrateCameraRailV1,
+    2: migrateCameraRailV2,
   },
 };
 
@@ -90,6 +91,16 @@ function migrateCameraRailV1(data: unknown): StoredCameraRail {
     };
   });
   return { rail: { fov: DEFAULT_RAIL_FOV, points }, space: "legacy" };
+}
+
+/**
+ * v2 → v3: keys may carry neocore's optional per-key fields (`at`, `opacity`,
+ * `frame`…, see KeyMeta). v2 keys have none, so the data is unchanged; the
+ * bump stops an older Railbird from loading v3 rails and dropping the fields
+ * on its next save.
+ */
+function migrateCameraRailV2(data: unknown): StoredCameraRail {
+  return data as StoredCameraRail;
 }
 
 function migrate<K extends StorageKey>(

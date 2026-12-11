@@ -150,7 +150,7 @@ See [architecture.md](./architecture.md) for detailed technical documentation.
 
 ## Export Format
 
-Each rail key is a camera position (`cam`) and the point it looks at (`look`). The camera follows a centripetal Catmull-Rom curve (tension 0.5) through the cams, aims at a second one through the looks, and reaches key *i* at t = i / (n − 1).
+Each rail key is a camera position (`cam`) and the point it looks at (`look`). A key can also carry neocore-online's per-key fields — `at` (id of the page element the key is pinned to), `anchor` (`'start'` / `'end'`), `opacity`, `frame` (where the subject sits in the frame, −1 left … 1 right), `scatter` and `mark` — edited on the selected key in the Camera Rail panel. They travel with the rail but don't change the camera path; the preview shows `frame`. The camera follows a centripetal Catmull-Rom curve (tension 0.5) through the cams, aims at a second one through the looks, and reaches key *i* at t = i / (n − 1).
 
 Content is placed in a fixed world space so rail coordinates mean the same thing everywhere: rotated by the quaternion (1, 0, 0, 0), scaled so its largest dimension is 10, and centred on its bounding box.
 
@@ -158,15 +158,15 @@ Content is placed in a fixed world space so rail coordinates mean the same thing
 
 ```json
 {
-  "version": "2.0",
+  "version": "2.1",
   "scene": {
     "url": "https://example.com/scene.spz",
     "fit": { "rotation": [1, 0, 0, 0], "size": 10, "center": "bounding-box" }
   },
   "rail": {
     "keys": [
-      { "cam": [0, 3.4, 13], "look": [0.2, 2.5, 0] },
-      { "cam": [-4.6, 3.1, 7.6], "look": [0, 2.6, -0.4] }
+      { "at": "hero", "cam": [0, 3.4, 13], "look": [0.2, 2.5, 0], "opacity": 1 },
+      { "at": "manifeste", "anchor": "start", "cam": [-4.6, 3.1, 7.6], "look": [0, 2.6, -0.4], "opacity": 0.92, "frame": 0.35 }
     ],
     "fov": 50,
     "interpolation": { "type": "catmull-rom", "curveType": "centripetal", "tension": 0.5, "mode": "cam-look" }
@@ -174,7 +174,9 @@ Content is placed in a fixed world space so rail coordinates mean the same thing
 }
 ```
 
-**Copy RAIL** copies the same rail as neocore-online's `RAIL` constant, ready to paste into `lib/splat-rail.ts`. Each key gets a placeholder `at: 'key-n'`: rename it to the id of the page element that holds the key.
+**Copy RAIL** copies the same rail as neocore-online's `RAIL` constant, ready to paste into `lib/splat-rail.ts`. A key without an `at` gets the placeholder `at: 'key-n'` (and `opacity: 1`): rename it to the id of the page element that holds the key.
+
+**Import RAIL** takes a pasted `RAIL` constant (from `lib/splat-rail.ts` or Copy RAIL) and replaces the current rail with it. The text is parsed, never evaluated.
 
 This separates your creative work (the camera path) from the rendering implementation, allowing integration with any Three.js setup.
 

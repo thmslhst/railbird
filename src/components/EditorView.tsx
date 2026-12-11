@@ -7,7 +7,7 @@
  */
 
 import * as THREE from "three";
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, type RefObject } from "react";
 import { SplatMesh } from "@sparkjsdev/spark";
 import { createSceneSystem, type SceneSystem } from "@/systems/scene";
 import {
@@ -18,6 +18,8 @@ import {
   createCameraRailSystem,
   type CameraRailSystem,
   type ControlPoint,
+  type KeyMetaPatch,
+  type RailData,
 } from "@/systems/camera-rail";
 import { storageGet, storageSet } from "@/lib/storage";
 import {
@@ -46,6 +48,18 @@ export type ContentLoadState =
   | { status: "ready" }
   | { status: "error"; url: string };
 
+/**
+ * Rail edits made from the UI panels. They go through the editor so it can
+ * refresh its helpers, notify the parent and persist — the panels never
+ * touch the rail or Three.js objects themselves.
+ */
+export interface EditorController {
+  /** Set or clear (undefined) a key's neocore fields: at, opacity, frame… */
+  updatePointMeta: (id: string, patch: KeyMetaPatch) => void;
+  /** Replace the whole rail, e.g. with an imported neocore RAIL */
+  replaceRail: (data: RailData) => void;
+}
+
 interface EditorViewProps {
   /** Content to load; null while the app is still deciding which model to show */
   splatUrl: string | null;
@@ -63,6 +77,8 @@ interface EditorViewProps {
   onSystemsReady?: (scene: SceneSystem, rail: CameraRailSystem) => void;
   /** Called as the content starts loading, finishes, or fails */
   onLoadStateChange?: (state: ContentLoadState) => void;
+  /** Filled with the editor's controller while it is mounted */
+  controllerRef?: RefObject<EditorController | null>;
 }
 
 export function EditorView({
@@ -77,6 +93,7 @@ export function EditorView({
   railSystem: externalRailSystem,
   onSystemsReady,
   onLoadStateChange,
+  controllerRef,
 }: EditorViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SceneSystem | null>(null);
@@ -450,6 +467,31 @@ export function EditorView({
       container.removeEventListener("pointerleave", handlePointerUp);
     };
   }, [mode, selectedPointId, syncPointMeshes, onSelectPoint, onModeChange]);
+
+  // Expose rail edits to the UI panels
+  useEffect(() => {
+    if (!controllerRef) return;
+    controllerRef.current = {
+      updatePointMeta(id, patch) {
+        const rail = railRef.current;
+        if (!rail) return;
+        rail.updatePoint(id, patch);
+        syncPointMeshes();
+      },
+      replaceRail(data) {
+        const rail = railRef.current;
+        if (!rail) return;
+        rail.fromJSON(data);
+        // Imported rails are in neocore's world space, which is the rig's
+        railIsLegacyRef.current = false;
+        onSelectPoint(null);
+        syncPointMeshes();
+      },
+    };
+    return () => {
+      controllerRef.current = null;
+    };
+  }, [controllerRef, onSelectPoint, syncPointMeshes]);
 
   // Expose delete functionality
   useEffect(() => {

@@ -1,16 +1,26 @@
 "use client";
 
-import { useState, useCallback, useSyncExternalStore } from "react";
+import { useState, useCallback, useRef, useSyncExternalStore } from "react";
 import Image from "next/image";
-import { EditorView, type ContentLoadState } from "@/components/EditorView";
+import {
+  EditorView,
+  type ContentLoadState,
+  type EditorController,
+} from "@/components/EditorView";
 import { PlayerView } from "@/components/PlayerView";
 import { RailEditor, type EditorMode } from "@/components/RailEditor";
 import { ModelPicker } from "@/components/ModelPicker";
 import { ModelDropZone } from "@/components/ModelDropZone";
 import { Toolbar } from "@/components/Toolbar";
 import { ExportButton } from "@/components/ExportButton";
+import { ImportRailButton } from "@/components/ImportRailButton";
 import { InfoModal } from "@/components/InfoModal";
-import type { ControlPoint, CameraRailSystem } from "@/systems/camera-rail";
+import type {
+  ControlPoint,
+  CameraRailSystem,
+  KeyMetaPatch,
+  RailData,
+} from "@/systems/camera-rail";
 import type { SceneSystem } from "@/systems/scene";
 import { storageGet, storageSet } from "@/lib/storage";
 import { localModelNameFromUrl, type LocalModel } from "@/lib/models";
@@ -81,6 +91,9 @@ export default function Home() {
   // Rail system stored in state since we render based on its presence
   const [railSystem, setRailSystem] = useState<CameraRailSystem | null>(null);
 
+  // Rail edits from the panels go through the editor (see EditorController)
+  const editorRef = useRef<EditorController | null>(null);
+
   // Explains an automatic switch away from a model that couldn't be loaded
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -144,6 +157,14 @@ export default function Home() {
     }
   }, []);
 
+  const handleUpdatePointMeta = useCallback((id: string, patch: KeyMetaPatch) => {
+    editorRef.current?.updatePointMeta(id, patch);
+  }, []);
+
+  const handleImportRail = useCallback((data: RailData) => {
+    editorRef.current?.replaceRail(data);
+  }, []);
+
   return (
     <main className="relative h-screen w-screen overflow-hidden">
       <EditorView
@@ -156,6 +177,7 @@ export default function Home() {
         onModeChange={setEditorMode}
         onSystemsReady={handleSystemsReady}
         onLoadStateChange={handleLoadStateChange}
+        controllerRef={editorRef}
       />
       {/* Drop a model file anywhere to add it */}
       <ModelDropZone onDropFiles={handleAddFiles} />
@@ -197,6 +219,7 @@ export default function Home() {
           selectedPointId={selectedPointId}
           onSelectPoint={setSelectedPointId}
           onDeletePoint={handleDeletePoint}
+          onUpdatePointMeta={handleUpdatePointMeta}
         />
       </div>
       {/* Bottom toolbar */}
@@ -205,6 +228,7 @@ export default function Home() {
       {railSystem && (
         <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2">
           <InfoModal />
+          <ImportRailButton onImport={handleImportRail} />
           <ExportButton rail={railSystem} splatUrl={splatUrl} />
         </div>
       )}

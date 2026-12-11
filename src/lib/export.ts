@@ -10,21 +10,53 @@
  * - Consumers can use @railbird/player or roll their own
  *
  * The `rail` object is shaped like neocore-online's `RAIL` constant
- * (`{ keys: [{ cam, look }], fov }`), and `toRailSnippet` renders it as
- * TypeScript ready to paste into `lib/splat-rail.ts`.
+ * (`{ keys: [{ at, cam, look, opacity, … }], fov }`), and `toRailSnippet`
+ * renders it as TypeScript ready to paste into `lib/splat-rail.ts`.
+ * `parseRailSnippet` (lib/import.ts) reads that TypeScript back.
  */
 
 import {
   RAIL_CURVE_TENSION,
   RAIL_CURVE_TYPE,
+  type ControlPointData,
+  type KeyAnchor,
   type RailData,
   type Vec3Tuple,
 } from "@/systems/camera-rail";
 import { CONTENT_NORM, CONTENT_ROTATION } from "@/systems/content-rig";
 
+/**
+ * One key of neocore's `RAIL.keys`. `at` and `opacity` are required there;
+ * keys that don't set them get a placeholder (see `placeholderAt`) and 1.
+ */
 export interface RailKey {
+  at: string;
+  anchor?: KeyAnchor;
   cam: Vec3Tuple;
   look: Vec3Tuple;
+  opacity: number;
+  scatter?: number;
+  frame?: number;
+  mark?: Vec3Tuple;
+}
+
+/** Anchor written for a key that has none: `key-<n>`, 1-based. */
+export function placeholderAt(index: number): string {
+  return `key-${index + 1}`;
+}
+
+export function toRailKey(p: ControlPointData, index: number): RailKey {
+  const key: RailKey = {
+    at: p.at ?? placeholderAt(index),
+    cam: p.cam,
+    look: p.look,
+    opacity: p.opacity ?? 1,
+  };
+  if (p.anchor !== undefined) key.anchor = p.anchor;
+  if (p.scatter !== undefined) key.scatter = p.scatter;
+  if (p.frame !== undefined) key.frame = p.frame;
+  if (p.mark !== undefined) key.mark = p.mark;
+  return key;
 }
 
 /**
@@ -61,7 +93,8 @@ export interface RailbirdExport {
   };
 }
 
-export const EXPORT_VERSION = "2.0";
+/** 2.1: keys carry at/opacity (placeholders if unset) and neocore's optional fields */
+export const EXPORT_VERSION = "2.1";
 
 export interface CreateExportOptions {
   sceneUrl: string;
@@ -86,7 +119,7 @@ export function createExport(options: CreateExportOptions): RailbirdExport {
       },
     },
     rail: {
-      keys: rail.points.map((p) => ({ cam: p.cam, look: p.look })),
+      keys: rail.points.map(toRailKey),
       fov: rail.fov,
       interpolation: {
         type: "catmull-rom",
@@ -108,23 +141,39 @@ function formatVec(v: Vec3Tuple): string {
   return `[${v.map(formatNumber).join(", ")}]`;
 }
 
+/** Single-quoted, as neocore writes its strings. */
+function formatString(value: string): string {
+  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+
+/** One key on one line, fields in neocore's order; optional ones only if set. */
+function formatKey(k: RailKey): string {
+  const fields = [`at: ${formatString(k.at)}`];
+  if (k.anchor !== undefined) fields.push(`anchor: ${formatString(k.anchor)}`);
+  fields.push(`cam: ${formatVec(k.cam)}`, `look: ${formatVec(k.look)}`);
+  fields.push(`opacity: ${formatNumber(k.opacity)}`);
+  if (k.scatter !== undefined) fields.push(`scatter: ${formatNumber(k.scatter)}`);
+  if (k.frame !== undefined) fields.push(`frame: ${formatNumber(k.frame)}`);
+  if (k.mark !== undefined) fields.push(`mark: ${formatVec(k.mark)}`);
+  return `{ ${fields.join(", ")} }`;
+}
+
 /**
  * Render the rail as neocore-online's `RAIL` constant.
  *
- * neocore keys also carry `at` (the id of the DOM element the key is pinned
- * to) and `opacity`; Railbird knows neither, so each key gets a placeholder
- * anchor `key-<n>` and full opacity. Rename the anchors to the site's section
- * ids after pasting — a key whose element is missing is skipped by the site.
+ * Keys write their own `at`, `opacity` and optional fields. A key without an
+ * `at` gets the placeholder `key-<n>` (from createExport); rename those to the
+ * site's section ids after pasting — a key whose element is missing is
+ * skipped by the site.
  */
 export function toRailSnippet(exportData: RailbirdExport): string {
   const { keys, fov } = exportData.rail;
-  const lines = keys.map(
-    (k, i) =>
-      `    { at: 'key-${i + 1}', cam: ${formatVec(k.cam)}, look: ${formatVec(k.look)}, opacity: 1 },`
-  );
+  const lines = keys.map((k) => `    ${formatKey(k)},`);
+  const hasPlaceholders = keys.some((k, i) => k.at === placeholderAt(i));
   return [
-    `/* Exported from Railbird — ${exportData.scene.url}`,
-    `   Rename each \`at\` to the id of the element that holds the key. */`,
+    hasPlaceholders
+      ? `/* Exported from Railbird — ${exportData.scene.url}\n   Rename each \`at: 'key-<n>'\` to the id of the element that holds the key. */`
+      : `/* Exported from Railbird — ${exportData.scene.url} */`,
     `const RAIL: { keys: Key[]; fov: number } = {`,
     `  keys: [`,
     ...lines,
