@@ -32,7 +32,8 @@ src/
 │   ├── EditorView.tsx      # React component for editor viewport
 │   ├── PlayerView.tsx      # React component for player preview
 │   ├── RailEditor.tsx      # Control points list panel
-│   ├── SplatLoader.tsx     # URL input for loading content
+│   ├── ModelPicker.tsx     # Local model library + URL input for loading content
+│   ├── ModelDropZone.tsx   # Drop model files anywhere on the page
 │   ├── Toolbar.tsx         # Mode selection toolbar
 │   └── ui/                 # shadcn/ui components
 │       ├── button.tsx
@@ -47,9 +48,18 @@ src/
 │   ├── camera-rail.ts      # Camera rail system (control points + interpolation)
 │   └── control-point-helper.ts  # 3D visualization of control points
 │
+├── app/api/models/         # Local model library (list / stream / upload / open folder)
+│
 └── lib/
+    ├── models.ts           # Model URLs + supported formats (shared)
+    ├── models-server.ts    # `models/` folder access (server only)
+    ├── model-library.ts    # Browser client for /api/models
     └── utils.ts            # Utility functions (cn for classnames)
 ```
+
+Local models live as plain files in `models/` at the project root. The editor
+refers to them by URL (`/api/models/<file name>`), so the scene and camera
+systems keep treating content as "a URL to load" and stay format-agnostic.
 
 ---
 

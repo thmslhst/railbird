@@ -42,3 +42,8 @@ next-env.d.ts
 
 # claude
 .claude/
+
+# local models: the team's own files stay on their machines
+/models/*
+!/models/README.txt
+!/models/splat_web_final.sog

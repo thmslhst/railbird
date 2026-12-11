@@ -12,11 +12,44 @@
 - **Dual Viewport** — Edit in free-camera mode, preview in scroll-driven player mode
 - **Scroll-Driven Playback** — Camera position mapped to scroll progress (`t ∈ [0, 1]`)
 - **Export to JSON** — Portable configuration for integration into any Three.js project
-- **Model-Agnostic** — Works with Gaussian Splats (`.spz`, `.sog`, `.ply`), and any Three.js content
+- **Model-Agnostic** — Works with Gaussian Splats (`.sog`, `.spz`, `.splat`, `.ksplat`, `.ply`), and any Three.js content
+- **Local Models** — Drop model files into the app or the `models/` folder; nothing needs to be hosted online
 
 ---
 
-## Getting Started
+## For Your Team (no coding needed)
+
+### First time only
+
+1. Install **Node.js** (the "LTS" version) from [nodejs.org](https://nodejs.org).
+2. Get the Railbird folder onto your computer (download the ZIP and unzip it, or copy it from a shared drive).
+
+### Every time
+
+1. Open the Railbird folder and double-click **Start Railbird**
+   (`Start Railbird.command` on Mac, `Start Railbird.bat` on Windows).
+2. A small terminal window opens. The first start installs Railbird, which can take a few minutes.
+3. Railbird opens in your browser. **Keep the terminal window open while you work.** Close it to stop Railbird.
+
+> **Mac: "cannot be opened because it is from an unidentified developer"?**
+> Right-click **Start Railbird.command** → **Open** → **Open**. You only need to do this once.
+
+### Adding a model
+
+- **Drag the file** onto the Railbird window, or click **Add model** in the Model panel. It gets copied into the `models` folder and opens right away.
+- Or **copy files into the `models` folder** yourself (the **Open folder** button takes you there). Switch back to the browser and they appear in the list.
+
+Click a model in the list to switch to it. To remove a model, delete it from the `models` folder.
+
+Your camera rail is kept when you switch models, so you can try the same path on a different version of a scene.
+
+### Sending the result
+
+Click **Export** to download a `<model name>-rail.json` file and send it to the web developer, along with the model file if it is new.
+
+---
+
+## Getting Started (developers)
 
 ### Prerequisites
 
@@ -39,13 +72,15 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
+`npm run railbird` runs the same launcher as the double-click files: installs dependencies when needed, starts the dev server on `localhost` only, and opens the browser.
+
 ---
 
 ## How to Use
 
 ### 1. Load Your Scene
 
-Enter a URL to your 3D content. Currently supports Gaussian Splat files (`.spz`, `.splat`, or `.ply`).
+Pick a model from the **Model** panel. Models are plain files in the `models/` folder at the project root: drop a file onto the page, click **Add model**, or copy it into the folder. Hosted files can still be loaded with **Load from URL**.
 
 ### 2. Build Your Camera Rail
 
@@ -63,7 +98,7 @@ Switch to **Player Mode** to see the scroll-driven preview. Scroll within the pl
 
 ### 4. Export
 
-Click **Export** to download a JSON configuration file containing your camera rail and scene reference. Use this with your own Three.js setup or a future `@railbird/player` package.
+Click **Export** to download a JSON configuration file containing your camera rail and scene reference. For local models, `scene.url` is the model's file name (e.g. `"splat_web_final.sog"`), so the site decides where it hosts the file. For models loaded from a URL, it is the absolute URL. Use this with your own Three.js setup or a future `@railbird/player` package.
 
 ---
 
@@ -91,6 +126,7 @@ src/
 │   ├── EditorView.tsx      # Free-camera editing viewport
 │   ├── PlayerView.tsx      # Scroll-driven preview viewport
 │   ├── RailEditor.tsx      # Control points panel
+│   ├── ModelPicker.tsx     # Local model list, add model, load from URL
 │   └── ui/                 # shadcn/ui components
 └── systems/                # Pure TypeScript, no React
     ├── scene.ts            # Three.js scene management
@@ -141,8 +177,10 @@ This separates your creative work (the camera path) from the rendering implement
 
 | Format | Extension |
 | ------ | --------- |
+| PlayCanvas SOG | `.sog` |
 | Spark Compressed | `.spz` |
 | Standard Splat | `.splat` |
+| Luma / mkkellogg | `.ksplat` |
 | Point Cloud | `.ply` |
 
 Future support planned for `.glb`, `.gltf`, `.obj`, and other Three.js-compatible formats.

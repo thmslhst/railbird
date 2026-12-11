@@ -23,7 +23,7 @@ import {
 import type { CameraRailSystem, ControlPoint } from "@/systems/camera-rail";
 
 interface PlayerViewProps {
-  splatUrl: string;
+  splatUrl: string | null;
   rail: CameraRailSystem;
   controlPoints: ControlPoint[];
   selectedPointId: string | null;
@@ -80,12 +80,16 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
       splatRef.current = null;
     }
 
+    if (!splatUrl) return;
+
     // Load new splat
     const splat = new SplatMesh({ url: splatUrl });
     splat.position.set(0, 0, 0);
     splat.quaternion.set(1, 0, 0, 0);
     splatRef.current = splat;
     sceneSystem.add(splat);
+    // Load errors are reported by the editor viewport; avoid a duplicate unhandled rejection.
+    splat.initialized.catch(() => {});
 
     return () => {
       if (splatRef.current && sceneRef.current) {

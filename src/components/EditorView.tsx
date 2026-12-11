@@ -27,8 +27,16 @@ import {
 } from "@/systems/control-point-helper";
 import type { EditorMode } from "./RailEditor";
 
+/** Loading status of the scene content, reported to the UI. */
+export type ContentLoadState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready" }
+  | { status: "error"; url: string };
+
 interface EditorViewProps {
-  splatUrl: string;
+  /** Content to load; null while the app is still deciding which model to show */
+  splatUrl: string | null;
   className?: string;
   mode: EditorMode;
   selectedPointId: string | null;
@@ -41,6 +49,8 @@ interface EditorViewProps {
   railSystem?: CameraRailSystem;
   /** Called when internal systems are initialized (if not provided externally) */
   onSystemsReady?: (scene: SceneSystem, rail: CameraRailSystem) => void;
+  /** Called as the content starts loading, finishes, or fails */
+  onLoadStateChange?: (state: ContentLoadState) => void;
 }
 
 export function EditorView({
@@ -54,6 +64,7 @@ export function EditorView({
   sceneSystem: externalSceneSystem,
   railSystem: externalRailSystem,
   onSystemsReady,
+  onLoadStateChange,
 }: EditorViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SceneSystem | null>(null);
@@ -194,7 +205,13 @@ export function EditorView({
       splatRef.current = null;
     }
 
+    if (!splatUrl) {
+      onLoadStateChange?.({ status: "idle" });
+      return;
+    }
+
     // Load and add the new splat
+    onLoadStateChange?.({ status: "loading" });
     const splat = new SplatMesh({ url: splatUrl });
     // Position at origin (grid center) for editor view
     splat.position.set(0, 0, 0);
@@ -202,14 +219,26 @@ export function EditorView({
     splatRef.current = splat;
     sceneSystem.add(splat);
 
+    let isCurrent = true;
+    splat.initialized.then(
+      () => {
+        if (isCurrent) onLoadStateChange?.({ status: "ready" });
+      },
+      (error: unknown) => {
+        console.error("[railbird] Failed to load model:", splatUrl, error);
+        if (isCurrent) onLoadStateChange?.({ status: "error", url: splatUrl });
+      }
+    );
+
     return () => {
+      isCurrent = false;
       if (splatRef.current && sceneRef.current) {
         sceneRef.current.remove(splatRef.current);
         splatRef.current.dispose();
         splatRef.current = null;
       }
     };
-  }, [splatUrl]);
+  }, [splatUrl, onLoadStateChange]);
 
   // Update selection visualization when selectedPointId changes
   useEffect(() => {
