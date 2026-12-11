@@ -89,7 +89,10 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
     splatRef.current = splat;
     sceneSystem.add(splat);
     // Load errors are reported by the editor viewport; avoid a duplicate unhandled rejection.
-    splat.initialized.catch(() => {});
+    splat.initialized.then(
+      () => viewportRef.current?.requestRender(),
+      () => {}
+    );
 
     return () => {
       if (splatRef.current && sceneRef.current) {
@@ -114,7 +117,8 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
     setProgress(t);
   }, []);
 
-  // Start/stop viewport and update camera when rail changes
+  // Start/stop viewport and update camera when the rail changes
+  // (points added, removed, moved or rotated) or the scroll progress moves
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -128,7 +132,7 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
       // Stop rendering when no rail points exist
       viewport.stop();
     }
-  }, [rail.controlPoints.length, progress]);
+  }, [rail, controlPoints, progress]);
 
   // Toggle expanded mode
   const toggleExpanded = useCallback(() => {
@@ -174,27 +178,12 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
     }
   }, [selectedPointId, controlPoints]);
 
-  // Resize viewport when container size changes
-  useEffect(() => {
-    const container = containerRef.current;
-    const viewport = viewportRef.current;
-    if (!container || !viewport) return;
-
-    const resizeObserver = new ResizeObserver(() => {
-      viewport.resize();
-    });
-
-    resizeObserver.observe(container);
-
-    return () => resizeObserver.disconnect();
-  }, []);
-
   const progressPercent = Math.round(progress * 100);
   const hasRailPoints = rail.controlPoints.length > 0;
 
   return (
     <Card
-      className={`bg-background/90 backdrop-blur-sm py-3 gap-2 transition-all duration-200 ${
+      className={`bg-background/95 py-3 gap-2 transition-all duration-200 ${
         isExpanded ? "w-[40vw]" : "w-96"
       } ${className}`}
     >

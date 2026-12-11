@@ -27,6 +27,10 @@ import {
 } from "@/systems/control-point-helper";
 import type { EditorMode } from "./RailEditor";
 
+const RAIL_STORAGE_KEY = "railbird:cameraRail";
+/** Dragging a point changes the rail every frame; persist once it settles. */
+const PERSIST_DELAY_MS = 250;
+
 /** Loading status of the scene content, reported to the UI. */
 export type ContentLoadState =
   | { status: "idle" }
@@ -80,6 +84,7 @@ export function EditorView({
   const dragPlaneRef = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0));
   const raycasterRef = useRef(new THREE.Raycaster());
   const lastMouseRef = useRef(new THREE.Vector2());
+  const persistTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Sync point meshes with control points
   const syncPointMeshes = useCallback(() => {
@@ -119,8 +124,14 @@ export function EditorView({
     // Notify parent of changes
     onPointsChange([...points]);
 
-    // Persist to storage
-    storageSet("railbird:cameraRail", rail.toJSON());
+    viewportRef.current?.requestRender();
+
+    // Persist to storage (debounced: a drag fires this on every pointer move)
+    if (persistTimeoutRef.current !== null) clearTimeout(persistTimeoutRef.current);
+    persistTimeoutRef.current = setTimeout(() => {
+      persistTimeoutRef.current = null;
+      storageSet(RAIL_STORAGE_KEY, rail.toJSON());
+    }, PERSIST_DELAY_MS);
   }, [selectedPointId, onPointsChange]);
 
   // Initialize scene and viewport once
@@ -149,7 +160,7 @@ export function EditorView({
 
     // Load stored rail data if we created the rail system
     if (!externalRailSystem) {
-      const storedRail = storageGet("railbird:cameraRail");
+      const storedRail = storageGet(RAIL_STORAGE_KEY);
       if (storedRail && storedRail.length > 0) {
         rail.fromJSON(storedRail);
       }
@@ -161,7 +172,7 @@ export function EditorView({
 
     // Sync meshes to show loaded control points
     // (deferred to allow helper to be set first)
-    requestAnimationFrame(() => {
+    const initialSyncId = requestAnimationFrame(() => {
       syncPointMeshes();
     });
 
@@ -169,6 +180,15 @@ export function EditorView({
     onSystemsReady?.(sceneSystem, rail);
 
     return () => {
+      cancelAnimationFrame(initialSyncId);
+
+      // Flush a pending save so the last edit isn't lost
+      if (persistTimeoutRef.current !== null) {
+        clearTimeout(persistTimeoutRef.current);
+        persistTimeoutRef.current = null;
+        storageSet(RAIL_STORAGE_KEY, rail.toJSON());
+      }
+
       // Clean up point meshes
       const meshes = pointMeshesRef.current;
       for (const [, mesh] of meshes) {
@@ -203,6 +223,7 @@ export function EditorView({
       sceneSystem.remove(splatRef.current);
       splatRef.current.dispose();
       splatRef.current = null;
+      viewportRef.current?.requestRender();
     }
 
     if (!splatUrl) {
@@ -222,7 +243,9 @@ export function EditorView({
     let isCurrent = true;
     splat.initialized.then(
       () => {
-        if (isCurrent) onLoadStateChange?.({ status: "ready" });
+        if (!isCurrent) return;
+        viewportRef.current?.requestRender();
+        onLoadStateChange?.({ status: "ready" });
       },
       (error: unknown) => {
         console.error("[railbird] Failed to load model:", splatUrl, error);
@@ -236,6 +259,7 @@ export function EditorView({
         sceneRef.current.remove(splatRef.current);
         splatRef.current.dispose();
         splatRef.current = null;
+        viewportRef.current?.requestRender();
       }
     };
   }, [splatUrl, onLoadStateChange]);
@@ -246,6 +270,7 @@ export function EditorView({
     for (const [id, mesh] of meshes) {
       mesh.setSelected(id === selectedPointId);
     }
+    viewportRef.current?.requestRender();
   }, [selectedPointId]);
 
   // Handle click/drag events based on mode

@@ -25,7 +25,7 @@ export function RailEditor({
   onDeletePoint,
 }: RailEditorProps) {
   return (
-    <Card className="bg-background/90 backdrop-blur-sm py-4 gap-4">
+    <Card className="bg-background/95 py-4 gap-4">
       <CardHeader className="pb-0">
         <CardTitle className="text-sm">Camera Rail</CardTitle>
       </CardHeader>

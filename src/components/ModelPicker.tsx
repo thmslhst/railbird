@@ -99,7 +99,7 @@ export function ModelPicker({
   );
 
   return (
-    <Card className="bg-background/90 backdrop-blur-sm py-4 gap-3">
+    <Card className="bg-background/95 py-4 gap-3">
       <CardHeader className="pb-0 flex flex-row items-center justify-between">
         <CardTitle className="text-sm">Model</CardTitle>
         <Button

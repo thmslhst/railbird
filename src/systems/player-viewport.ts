@@ -44,6 +44,7 @@ export function createPlayerViewport(
       viewport.camera.position.copy(pose.position);
       viewport.camera.quaternion.copy(pose.quaternion);
     }
+    viewport.requestRender();
   }
 
   // Initialize with t=0

@@ -43,9 +43,9 @@ export function createEditorViewport(
     fov: 60,
     near: 0.1,
     far: 1000,
-    onFrame: () => {
-      controls?.update();
-    },
+    // With damping on, the camera keeps easing after the pointer is released:
+    // update() returns true while it moves, so keep drawing until it settles.
+    onFrame: () => controls?.update() ?? false,
   });
 
   // Set up editor camera position (elevated, looking at origin)
@@ -58,6 +58,7 @@ export function createEditorViewport(
   controls.dampingFactor = 0.1;
   controls.target.set(0, 0, 0);
   controls.update();
+  controls.addEventListener("change", viewport.requestRender);
 
   // Override dispose to clean up editor-specific resources
   const originalDispose = viewport.dispose.bind(viewport);
@@ -67,6 +68,7 @@ export function createEditorViewport(
     controls,
     gridHelper,
     dispose() {
+      controls?.removeEventListener("change", viewport.requestRender);
       controls?.dispose();
       scene.remove(gridHelper);
       gridHelper.geometry.dispose();

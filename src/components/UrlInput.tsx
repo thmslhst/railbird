@@ -38,7 +38,7 @@ export function UrlInput({ defaultUrl, onUrlSubmit }: UrlInputProps) {
           variant="outline"
           size="sm"
           onClick={() => setIsExpanded(true)}
-          className="bg-background/80 backdrop-blur-sm"
+          className="bg-background/95"
         >
           Load Custom URL
         </Button>
@@ -50,7 +50,7 @@ export function UrlInput({ defaultUrl, onUrlSubmit }: UrlInputProps) {
     <div className="absolute top-4 right-4 z-10 w-96 max-w-[calc(100vw-2rem)]">
       <form
         onSubmit={handleSubmit}
-        className="bg-background/90 backdrop-blur-sm border rounded-lg p-4 shadow-lg"
+        className="bg-background/95 border rounded-lg p-4 shadow-lg"
       >
         <div className="flex flex-col gap-3">
           <label className="text-sm font-medium">
