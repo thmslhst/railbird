@@ -3,17 +3,16 @@
  *
  * Design principles:
  * - Typed keys prevent typos and enable autocomplete
- * - Versioned storage format for future migrations
+ * - Versioned storage format, one version per key, with migrations
  * - Generic get/set with JSON serialization
  * - Fails gracefully (returns null on errors)
  *
- * Extendable to:
- * - Add new storage keys (just extend StorageKey)
- * - Add migrations when data format changes
- * - Switch to IndexedDB for larger data
+ * To change a stored format: bump the key's version in CURRENT_VERSIONS and
+ * add a step to its MIGRATIONS entry that upgrades the previous version.
  */
 
-import type { ControlPointData } from "@/systems/camera-rail";
+import * as THREE from "three";
+import { DEFAULT_RAIL_FOV, type RailData } from "@/systems/camera-rail";
 
 // Storage keys - extend this as needed
 export type StorageKey = "railbird:splatUrl" | "railbird:cameraRail";
@@ -24,17 +23,95 @@ interface StorageEnvelope<T> {
   data: T;
 }
 
+/**
+ * World space a stored rail is expressed in.
+ * - "rig": the fitted content rig (see systems/content-rig.ts), shared with
+ *   neocore-online. Everything saved since v2.
+ * - "legacy": the content at the origin, rotated but unscaled and uncentred.
+ *   Rails migrated from v1 are in this space until a model loads and the
+ *   editor can convert them (it needs the model's bounding box to do so).
+ */
+export type RailSpace = "rig" | "legacy";
+
+export interface StoredCameraRail {
+  rail: RailData;
+  space: RailSpace;
+}
+
 // Type mapping for each key
 interface StorageSchema {
   "railbird:splatUrl": string;
-  "railbird:cameraRail": ControlPointData[];
+  "railbird:cameraRail": StoredCameraRail;
 }
 
-const CURRENT_VERSION = 1;
+const CURRENT_VERSIONS: Record<StorageKey, number> = {
+  "railbird:splatUrl": 1,
+  "railbird:cameraRail": 2,
+};
+
+/** Upgrade steps per key: MIGRATIONS[key][v] turns version v data into v + 1. */
+const MIGRATIONS: Partial<
+  Record<StorageKey, Record<number, (data: unknown) => unknown>>
+> = {
+  "railbird:cameraRail": {
+    1: migrateCameraRailV1,
+  },
+};
+
+/** v1: an array of { id, position, quaternion } control points. */
+interface CameraRailV1Point {
+  id: string;
+  position: { x: number; y: number; z: number };
+  quaternion: { x: number; y: number; z: number; w: number };
+}
 
 /**
- * Get a value from localStorage.
- * Returns null if not found or on error.
+ * v1 → v2: position/quaternion points become cam/look keys.
+ * The camera looks down its local -Z; the look target is placed along that
+ * direction at the camera's distance from the origin — where v1's editor aimed
+ * new points before they were rotated. Coordinates stay in the legacy space.
+ */
+function migrateCameraRailV1(data: unknown): StoredCameraRail {
+  const points = (data as CameraRailV1Point[]).map((p) => {
+    const cam = new THREE.Vector3(p.position.x, p.position.y, p.position.z);
+    const q = new THREE.Quaternion(
+      p.quaternion.x,
+      p.quaternion.y,
+      p.quaternion.z,
+      p.quaternion.w
+    );
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+    const distance = cam.length() || 1;
+    const look = cam.clone().addScaledVector(forward, distance);
+    return {
+      id: p.id,
+      cam: [cam.x, cam.y, cam.z] as [number, number, number],
+      look: [look.x, look.y, look.z] as [number, number, number],
+    };
+  });
+  return { rail: { fov: DEFAULT_RAIL_FOV, points }, space: "legacy" };
+}
+
+function migrate<K extends StorageKey>(
+  key: K,
+  envelope: StorageEnvelope<unknown>
+): StorageSchema[K] | null {
+  const target = CURRENT_VERSIONS[key];
+  let { version, data } = envelope;
+  while (version < target) {
+    const step = MIGRATIONS[key]?.[version];
+    if (!step) return null;
+    data = step(data);
+    version++;
+  }
+  // Data written by a newer Railbird: don't guess
+  if (version !== target) return null;
+  return data as StorageSchema[K];
+}
+
+/**
+ * Get a value from localStorage, migrated to the current format.
+ * Returns null if not found, unreadable, or on error.
  */
 export function storageGet<K extends StorageKey>(
   key: K
@@ -45,15 +122,8 @@ export function storageGet<K extends StorageKey>(
     const raw = localStorage.getItem(key);
     if (!raw) return null;
 
-    const envelope: StorageEnvelope<StorageSchema[K]> = JSON.parse(raw);
-
-    // Future: add migration logic here based on envelope.version
-    if (envelope.version !== CURRENT_VERSION) {
-      // For now, just return data as-is
-      // Later: migrate(envelope.data, envelope.version, CURRENT_VERSION)
-    }
-
-    return envelope.data;
+    const envelope: StorageEnvelope<unknown> = JSON.parse(raw);
+    return migrate(key, envelope);
   } catch {
     return null;
   }
@@ -71,7 +141,7 @@ export function storageSet<K extends StorageKey>(
 
   try {
     const envelope: StorageEnvelope<StorageSchema[K]> = {
-      version: CURRENT_VERSION,
+      version: CURRENT_VERSIONS[key],
       data: value,
     };
     localStorage.setItem(key, JSON.stringify(envelope));

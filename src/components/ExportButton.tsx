@@ -1,7 +1,8 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { createExport, downloadExport } from "@/lib/export";
+import { createExport, downloadExport, toRailSnippet } from "@/lib/export";
 import { localModelNameFromUrl } from "@/lib/models";
 import type { CameraRailSystem } from "@/systems/camera-rail";
 
@@ -27,27 +28,59 @@ function exportFileName(sceneUrl: string): string {
 }
 
 export function ExportButton({ rail, splatUrl }: ExportButtonProps) {
-  const handleExport = () => {
-    const controlPoints = rail.toJSON();
+  const [copied, setCopied] = useState(false);
+  const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    if (controlPoints.length === 0 || !splatUrl) {
-      return;
-    }
+  useEffect(
+    () => () => {
+      if (copiedTimeoutRef.current) clearTimeout(copiedTimeoutRef.current);
+    },
+    []
+  );
 
+  const buildExport = () => {
+    const data = rail.toJSON();
+    if (data.points.length === 0 || !splatUrl) return null;
     const sceneUrl = exportSceneUrl(splatUrl);
-    const exportData = createExport({ sceneUrl, controlPoints });
-    downloadExport(exportData, exportFileName(sceneUrl));
+    return { sceneUrl, exportData: createExport({ sceneUrl, rail: data }) };
   };
 
-  const hasPoints = rail.controlPoints.length > 0;
+  const handleExport = () => {
+    const built = buildExport();
+    if (!built) return;
+    downloadExport(built.exportData, exportFileName(built.sceneUrl));
+  };
+
+  // neocore-online's RAIL constant, ready to paste into lib/splat-rail.ts
+  const handleCopyRail = async () => {
+    const built = buildExport();
+    if (!built) return;
+    try {
+      await navigator.clipboard.writeText(toRailSnippet(built.exportData));
+    } catch (error) {
+      console.error("[railbird] Could not copy the RAIL snippet:", error);
+      return;
+    }
+    setCopied(true);
+    if (copiedTimeoutRef.current) clearTimeout(copiedTimeoutRef.current);
+    copiedTimeoutRef.current = setTimeout(() => setCopied(false), 1500);
+  };
+
+  const disabled = rail.controlPoints.length === 0 || !splatUrl;
 
   return (
-    <Button
-      onClick={handleExport}
-      disabled={!hasPoints || !splatUrl}
-      className="gap-2"
-    >
-      Export
-    </Button>
+    <>
+      <Button
+        variant="secondary"
+        onClick={handleCopyRail}
+        disabled={disabled}
+        title="Copy the rail as neocore's RAIL constant"
+      >
+        {copied ? "Copied" : "Copy RAIL"}
+      </Button>
+      <Button onClick={handleExport} disabled={disabled} className="gap-2">
+        Export
+      </Button>
+    </>
   );
 }

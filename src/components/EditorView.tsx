@@ -22,9 +22,17 @@ import {
 import { storageGet, storageSet } from "@/lib/storage";
 import {
   createControlPointHelperSystem,
+  getHandle,
+  type ControlPointHandle,
   type ControlPointHelperSystem,
   type ControlPointMesh,
 } from "@/systems/control-point-helper";
+import {
+  createContentRig,
+  fitContentToRig,
+  legacyToRigWorldMatrix,
+  resetContentRig,
+} from "@/systems/content-rig";
 import type { EditorMode } from "./RailEditor";
 
 const RAIL_STORAGE_KEY = "railbird:cameraRail";
@@ -74,17 +82,30 @@ export function EditorView({
   const sceneRef = useRef<SceneSystem | null>(null);
   const viewportRef = useRef<EditorViewport | null>(null);
   const splatRef = useRef<SplatMesh | null>(null);
+  /** Parent of the content: puts it in the world space rails are authored in */
+  const rigRef = useRef<THREE.Group | null>(null);
+  /**
+   * True while the rail loaded from storage is still in the pre-rig world
+   * space (saved by an older Railbird). It is converted, once, as soon as a
+   * model has loaded and its bounding box is known.
+   */
+  const railIsLegacyRef = useRef(false);
   const railRef = useRef<CameraRailSystem | null>(null);
   const helperRef = useRef<ControlPointHelperSystem | null>(null);
   const pointMeshesRef = useRef<Map<string, ControlPointMesh>>(new Map());
 
-  // For drag handling (position and rotation)
-  const isDraggingPositionRef = useRef(false);
-  const isDraggingRotationRef = useRef(false);
+  // For drag handling: which handle (camera or look target) is being dragged
+  const draggingHandleRef = useRef<ControlPointHandle | null>(null);
   const dragPlaneRef = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0));
   const raycasterRef = useRef(new THREE.Raycaster());
-  const lastMouseRef = useRef(new THREE.Vector2());
   const persistTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const persistRail = useCallback((rail: CameraRailSystem) => {
+    storageSet(RAIL_STORAGE_KEY, {
+      rail: rail.toJSON(),
+      space: railIsLegacyRef.current ? "legacy" : "rig",
+    });
+  }, []);
 
   // Sync point meshes with control points
   const syncPointMeshes = useCallback(() => {
@@ -119,7 +140,7 @@ export function EditorView({
     }
 
     // Update rail line
-    helper.updateRailLine(points, sceneSystem.scene);
+    helper.updateRailLine(rail, sceneSystem.scene);
 
     // Notify parent of changes
     onPointsChange([...points]);
@@ -130,9 +151,16 @@ export function EditorView({
     if (persistTimeoutRef.current !== null) clearTimeout(persistTimeoutRef.current);
     persistTimeoutRef.current = setTimeout(() => {
       persistTimeoutRef.current = null;
-      storageSet(RAIL_STORAGE_KEY, rail.toJSON());
+      persistRail(rail);
     }, PERSIST_DELAY_MS);
-  }, [selectedPointId, onPointsChange]);
+  }, [selectedPointId, onPointsChange, persistRail]);
+
+  // Latest syncPointMeshes for async callbacks (model load), which must not
+  // re-run — and reload the model — every time the selection changes
+  const syncPointMeshesRef = useRef(syncPointMeshes);
+  useEffect(() => {
+    syncPointMeshesRef.current = syncPointMeshes;
+  }, [syncPointMeshes]);
 
   // Initialize scene and viewport once
   useEffect(() => {
@@ -145,6 +173,10 @@ export function EditorView({
 
     const sceneSystem = externalSceneSystem ?? createSceneSystem();
     sceneRef.current = sceneSystem;
+
+    const rig = createContentRig();
+    rigRef.current = rig;
+    sceneSystem.add(rig);
 
     // Create editor viewport
     const viewport = createEditorViewport({
@@ -160,9 +192,10 @@ export function EditorView({
 
     // Load stored rail data if we created the rail system
     if (!externalRailSystem) {
-      const storedRail = storageGet(RAIL_STORAGE_KEY);
-      if (storedRail && storedRail.length > 0) {
-        rail.fromJSON(storedRail);
+      const stored = storageGet(RAIL_STORAGE_KEY);
+      if (stored && stored.rail.points.length > 0) {
+        rail.fromJSON(stored.rail);
+        railIsLegacyRef.current = stored.space === "legacy";
       }
     }
 
@@ -186,7 +219,7 @@ export function EditorView({
       if (persistTimeoutRef.current !== null) {
         clearTimeout(persistTimeoutRef.current);
         persistTimeoutRef.current = null;
-        storageSet(RAIL_STORAGE_KEY, rail.toJSON());
+        persistRail(rail);
       }
 
       // Clean up point meshes
@@ -202,25 +235,27 @@ export function EditorView({
 
       // Only dispose systems we own
       if (ownsRail) rail.dispose();
+      sceneSystem.remove(rig);
       viewport.dispose();
       if (ownsScene) sceneSystem.dispose();
 
       viewportRef.current = null;
       sceneRef.current = null;
       splatRef.current = null;
+      rigRef.current = null;
       railRef.current = null;
       helperRef.current = null;
     };
-  }, [externalSceneSystem, externalRailSystem, onSystemsReady]);
+  }, [externalSceneSystem, externalRailSystem, onSystemsReady, persistRail]);
 
   // Load/swap splat when URL changes
   useEffect(() => {
-    const sceneSystem = sceneRef.current;
-    if (!sceneSystem) return;
+    const rig = rigRef.current;
+    if (!rig) return;
 
     // Remove existing splat if any
     if (splatRef.current) {
-      sceneSystem.remove(splatRef.current);
+      rig.remove(splatRef.current);
       splatRef.current.dispose();
       splatRef.current = null;
       viewportRef.current?.requestRender();
@@ -234,16 +269,25 @@ export function EditorView({
     // Load and add the new splat
     onLoadStateChange?.({ status: "loading" });
     const splat = new SplatMesh({ url: splatUrl });
-    // Position at origin (grid center) for editor view
-    splat.position.set(0, 0, 0);
-    splat.quaternion.set(1, 0, 0, 0);
+    // Under the content rig: oriented, centred and sized once its bounds are known
+    resetContentRig(rig);
     splatRef.current = splat;
-    sceneSystem.add(splat);
+    rig.add(splat);
 
     let isCurrent = true;
     splat.initialized.then(
       () => {
         if (!isCurrent) return;
+        fitContentToRig(rig, splat, splat.getBoundingBox());
+
+        // A rail saved before the rig existed: move it into the rig's space
+        const rail = railRef.current;
+        if (rail && railIsLegacyRef.current) {
+          rail.applyMatrix4(legacyToRigWorldMatrix(splat));
+          railIsLegacyRef.current = false;
+          syncPointMeshesRef.current();
+        }
+
         viewportRef.current?.requestRender();
         onLoadStateChange?.({ status: "ready" });
       },
@@ -255,8 +299,8 @@ export function EditorView({
 
     return () => {
       isCurrent = false;
-      if (splatRef.current && sceneRef.current) {
-        sceneRef.current.remove(splatRef.current);
+      if (splatRef.current) {
+        splatRef.current.removeFromParent();
         splatRef.current.dispose();
         splatRef.current = null;
         viewportRef.current?.requestRender();
@@ -281,7 +325,6 @@ export function EditorView({
 
     const raycaster = raycasterRef.current;
     const dragPlane = dragPlaneRef.current;
-    const lastMouse = lastMouseRef.current;
 
     function getMousePosition(event: MouseEvent): THREE.Vector2 {
       const rect = container!.getBoundingClientRect();
@@ -309,34 +352,25 @@ export function EditorView({
       const camera = viewport!.camera;
       const cameraDirection = new THREE.Vector3();
       camera.getWorldDirection(cameraDirection);
-      // Plane faces the camera, passing through the specified point
       dragPlane.setFromNormalAndCoplanarPoint(cameraDirection, throughPoint);
     }
 
     interface HitResult {
-      mesh: ControlPointMesh;
-      hitCone: boolean; // True if the cone was hit, false if sphere
+      pointId: string;
+      handle: ControlPointHandle;
     }
 
-    function getHitPointMesh(event: MouseEvent): HitResult | null {
+    function getHitHandle(event: MouseEvent): HitResult | null {
       const camera = viewport!.camera;
       const mouse = getMousePosition(event);
       raycaster.setFromCamera(mouse, camera);
 
       const meshes = Array.from(pointMeshesRef.current.values());
-      const intersects = raycaster.intersectObjects(meshes, true);
-
-      if (intersects.length > 0) {
-        const hitObject = intersects[0].object;
-        const hitCone = hitObject.name === "cone";
-
-        // Find the parent ControlPointMesh
-        let obj: THREE.Object3D | null = hitObject;
-        while (obj) {
-          if ("pointId" in obj) {
-            return { mesh: obj as ControlPointMesh, hitCone };
-          }
-          obj = obj.parent;
+      for (const hit of raycaster.intersectObjects(meshes, true)) {
+        const handle = getHandle(hit.object);
+        const mesh = hit.object.parent as ControlPointMesh | null;
+        if (handle && mesh && "pointId" in mesh) {
+          return { pointId: mesh.pointId, handle };
         }
       }
       return null;
@@ -348,54 +382,31 @@ export function EditorView({
       const rail = railRef.current;
       if (!rail) return;
 
-      // Store initial mouse position for rotation dragging
-      lastMouse.copy(getMousePosition(event));
-
       if (mode === "create") {
-        // Set drag plane facing camera, through origin for new point creation
-        updateDragPlaneFromCamera(new THREE.Vector3(0, 0, 0));
+        // New points are placed on a camera-facing plane through what the
+        // editor orbits around, and look at it
+        const target = viewport!.controls.target.clone();
+        updateDragPlaneFromCamera(target);
 
-        // Add a new control point at click position
-        const point = getIntersectionPoint(event);
-        if (point) {
-          // Compute quaternion to look at scene center (origin)
-          const lookAtTarget = new THREE.Vector3(0, 0, 0);
-          const tempObject = new THREE.Object3D();
-          tempObject.position.copy(point);
-          tempObject.lookAt(lookAtTarget);
-          // Flip 180° around Y axis (Three.js lookAt faces -Z, camera faces +Z)
-          const flip = new THREE.Quaternion().setFromAxisAngle(
-            new THREE.Vector3(0, 1, 0),
-            Math.PI
-          );
-          const quaternion = tempObject.quaternion.clone().multiply(flip);
-          rail.addPoint(point, quaternion);
+        const cam = getIntersectionPoint(event);
+        if (cam) {
+          rail.addPoint(cam, target);
           syncPointMeshes();
           // Auto-switch back to select mode after adding a point
           onModeChange("select");
         }
       } else if (mode === "select") {
-        // Check if clicking on a point mesh
-        const hitResult = getHitPointMesh(event);
-        if (hitResult) {
-          onSelectPoint(hitResult.mesh.pointId);
+        const hit = getHitHandle(event);
+        if (hit) {
+          onSelectPoint(hit.pointId);
 
-          // Set drag plane facing camera, through the selected point
-          const point = rail.getPoint(hitResult.mesh.pointId);
+          // Drag on a camera-facing plane through the grabbed handle
+          const point = rail.getPoint(hit.pointId);
           if (point) {
-            updateDragPlaneFromCamera(point.position);
+            updateDragPlaneFromCamera(point[hit.handle]);
           }
-
-          // Determine if we're rotating (cone clicked) or moving (sphere clicked)
-          if (hitResult.hitCone) {
-            // Rotation dragging
-            isDraggingRotationRef.current = true;
-            viewport!.controls.enabled = false;
-          } else {
-            // Position dragging
-            isDraggingPositionRef.current = true;
-            viewport!.controls.enabled = false;
-          }
+          draggingHandleRef.current = hit.handle;
+          viewport!.controls.enabled = false;
         } else {
           // Clicked on empty space - deselect
           onSelectPoint(null);
@@ -404,104 +415,22 @@ export function EditorView({
     }
 
     function handlePointerMove(event: MouseEvent) {
-      if (mode !== "select" || !selectedPointId) return;
+      const handle = draggingHandleRef.current;
+      if (mode !== "select" || !selectedPointId || !handle) return;
 
       const rail = railRef.current;
-      const helper = helperRef.current;
-      const sceneSystem = sceneRef.current;
-      if (!rail || !helper || !sceneSystem) return;
+      if (!rail) return;
 
-      if (isDraggingPositionRef.current) {
-        // Position dragging (sphere was clicked)
-        const point = getIntersectionPoint(event);
-        if (point) {
-          rail.updatePoint(selectedPointId, point);
-          syncPointMeshes();
-        }
-      } else if (isDraggingRotationRef.current) {
-        // Rotation dragging (cone was clicked)
-        const currentMouse = getMousePosition(event);
-        const deltaX = currentMouse.x - lastMouse.x;
-        const deltaY = currentMouse.y - lastMouse.y;
-        lastMouse.copy(currentMouse);
-
-        // Get the current point's quaternion
-        const controlPoint = rail.getPoint(selectedPointId);
-        if (!controlPoint) return;
-
-        // Rotation sensitivity
-        const sensitivity = 2.0;
-
-        // Calculate yaw sign based on screen-space projection of the rotation effect.
-        // The goal: dragging right should always move the cone tip right on screen.
-        const camera = viewport!.camera;
-        const cameraForward = new THREE.Vector3();
-        camera.getWorldDirection(cameraForward);
-
-        // Get the cone's forward direction from the control point's quaternion
-        const coneForward = new THREE.Vector3(0, 0, -1).applyQuaternion(
-          controlPoint.quaternion
-        );
-
-        // Derivative of cone forward with respect to yaw (rotation around world Y).
-        // For a vector (x, y, z), rotating by δ around Y gives:
-        // new_x = x*cos(δ) + z*sin(δ), new_z = -x*sin(δ) + z*cos(δ)
-        // So d(forward)/d(yaw) = (forward.z, 0, -forward.x)
-        const dForward_dYaw = new THREE.Vector3(
-          coneForward.z,
-          0,
-          -coneForward.x
-        );
-
-        // Camera's right vector (screen-right direction in world space)
-        const cameraRight = new THREE.Vector3();
-        cameraRight
-          .crossVectors(cameraForward, new THREE.Vector3(0, 1, 0))
-          .normalize();
-
-        // If positive yaw moves the cone tip towards camera's right (screen-right),
-        // then yawSign = 1. Otherwise, invert so dragging right always moves tip right.
-        const yawScreenDirection = dForward_dYaw.dot(cameraRight);
-        const yawSign =
-          Math.abs(yawScreenDirection) < 0.001
-            ? 1
-            : yawScreenDirection > 0
-              ? 1
-              : -1;
-
-        // Create rotation from mouse delta with camera-relative adjustments
-        const yawDelta = deltaX * sensitivity * yawSign;
-        const pitchDelta = deltaY * sensitivity;
-
-        // Create quaternions for yaw and pitch
-        const yawQuat = new THREE.Quaternion().setFromAxisAngle(
-          new THREE.Vector3(0, 1, 0),
-          yawDelta
-        );
-        const pitchQuat = new THREE.Quaternion().setFromAxisAngle(
-          new THREE.Vector3(1, 0, 0),
-          pitchDelta
-        );
-
-        // Apply rotations: yaw is applied in world space, pitch in local space
-        // newQuat = yawQuat * currentQuat * pitchQuat
-        const newQuat = new THREE.Quaternion()
-          .copy(yawQuat)
-          .multiply(controlPoint.quaternion)
-          .multiply(pitchQuat);
-
-        // Update the rail system
-        rail.updatePoint(selectedPointId, undefined, newQuat);
-
-        // Sync point meshes and notify parent of changes (for PlayerView sync)
+      const position = getIntersectionPoint(event);
+      if (position) {
+        rail.updatePoint(selectedPointId, { [handle]: position });
         syncPointMeshes();
       }
     }
 
     function handlePointerUp() {
-      if (isDraggingPositionRef.current || isDraggingRotationRef.current) {
-        isDraggingPositionRef.current = false;
-        isDraggingRotationRef.current = false;
+      if (draggingHandleRef.current) {
+        draggingHandleRef.current = null;
         viewport!.controls.enabled = true;
       }
     }

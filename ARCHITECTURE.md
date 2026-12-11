@@ -147,36 +147,38 @@ interface PlayerViewport extends Viewport {
 
 ### Camera Rail System (`src/systems/camera-rail.ts`)
 
-The camera rail manages control points that define the camera path. It maps `t ∈ [0, 1]` to a camera pose.
+The camera rail manages control points that define the camera path. It maps `t ∈ [0, 1]` to a camera pose. Each point stores the camera position (`cam`) and the point it looks at (`look`) — the same keys neocore-online's `RAIL` uses.
 
 ```typescript
 interface ControlPoint {
   id: string;
-  position: THREE.Vector3;
-  quaternion: THREE.Quaternion;
+  cam: THREE.Vector3;
+  look: THREE.Vector3;
 }
 
 interface CameraPose {
   position: THREE.Vector3;
-  quaternion: THREE.Quaternion;
+  target: THREE.Vector3;   // camera.lookAt(target)
 }
 
 interface CameraRailSystem {
   controlPoints: ControlPoint[];
+  fov: number;             // degrees, default 50
 
   // Control point management
-  addPoint: (position: THREE.Vector3, quaternion?: THREE.Quaternion) => ControlPoint;
+  addPoint: (cam: THREE.Vector3, look: THREE.Vector3) => ControlPoint;
   removePoint: (id: string) => void;
-  updatePoint: (id: string, position?: THREE.Vector3, quaternion?: THREE.Quaternion) => void;
+  updatePoint: (id: string, patch: { cam?: THREE.Vector3; look?: THREE.Vector3 }) => void;
   getPoint: (id: string) => ControlPoint | undefined;
   reorderPoint: (id: string, newIndex: number) => void;
+  applyMatrix4: (matrix: THREE.Matrix4) => void;
 
   // Rail interpolation
-  getPose: (t: number) => CameraPose | null;
+  getPose: (t: number, out?: CameraPose) => CameraPose | null;
 
   // Serialization
-  toJSON: () => ControlPointData[];
-  fromJSON: (data: ControlPointData[]) => void;
+  toJSON: () => RailData;  // { fov, points: [{ id, cam: [x,y,z], look: [x,y,z] }] }
+  fromJSON: (data: RailData) => void;
 
   dispose: () => void;
 }
@@ -188,7 +190,11 @@ interface CameraRailSystem {
 - UI scrubbing (slider value → t → camera pose)
 - Animation export (keyframes at regular t intervals)
 
-**Interpolation**: Currently uses linear position lerp + quaternion SLERP between adjacent control points. Future: Catmull-Rom spline for smoother paths.
+**Interpolation**: two centripetal Catmull-Rom curves (`THREE.CatmullRomCurve3`, tension 0.5), one through the cams and one through the looks, sampled with `getPoint(t)`. That parametrisation is per segment, so key *i* sits at t = i / (n − 1). This is exactly what neocore-online does, so a rail moves the camera identically there.
+
+**World space**: content sits under a rig (`src/systems/content-rig.ts`) rotated by the quaternion (1, 0, 0, 0), scaled so the content's largest bounding-box dimension is 10, with the content re-centred on its bounding box — the same placement as neocore-online. Rail coordinates are in this space.
+
+**Storage**: the rail is saved in localStorage under `railbird:cameraRail` in a versioned envelope (`src/lib/storage.ts`). Version 1 rails (position + quaternion, unscaled world) are migrated on read: the look target is placed along the camera's forward vector at its distance from the origin, and the editor moves the rail into the rig's space once a model has loaded.
 
 ---
 
@@ -296,10 +302,13 @@ Content is loaded as first-class Three.js objects. Currently supports Gaussian S
 ```typescript
 import { SplatMesh } from "@sparkjsdev/spark";
 
+const rig = createContentRig();          // quaternion (1, 0, 0, 0)
+sceneSystem.add(rig);
+
 const splat = new SplatMesh({ url: "/model.spz" });
-splat.position.set(0, 0, 0);
-splat.quaternion.set(1, 0, 0, 0);
-sceneSystem.add(splat);
+rig.add(splat);
+await splat.initialized;
+fitContentToRig(rig, splat, splat.getBoundingBox()); // size 10, centred
 ```
 
 **Key principle**: Content loaders (Spark.js, GLTFLoader, etc.) are **implementation details**. The architecture does not depend on any specific format — all content behaves like standard `THREE.Object3D`.
@@ -345,15 +354,20 @@ interface RailbirdExport {
   version: string;
   scene: {
     url: string;              // Content asset URL (hosted separately)
-    position?: [number, number, number];
-    rotation?: [number, number, number, number];
+    fit: {                    // How content is placed; rail coordinates assume it
+      rotation: [number, number, number, number];  // [1, 0, 0, 0]
+      size: number;           // largest bounding-box dimension: 10
+      center: "bounding-box";
+    };
   };
-  rail: {
-    controlPoints: ControlPointData[];
-    interpolation?: "linear" | "catmull-rom";
+  rail: {                     // Shaped like neocore-online's RAIL constant
+    keys: { cam: [number, number, number]; look: [number, number, number] }[];
+    fov: number;
+    interpolation: {
+      type: "catmull-rom"; curveType: "centripetal"; tension: 0.5; mode: "cam-look";
+    };
   };
   // Future extensions:
-  // camera?: { fov?: number; near?: number; far?: number; };
   // shaders?: { ... };
   // lighting?: { ... };
 }
@@ -412,7 +426,6 @@ This keeps Railbird (the editor) separate from the runtime (the player), enablin
 ## Future Roadmap
 
 1. **Rail Interpolation**
-   - Catmull-Rom spline for smoother camera paths
    - Easing functions per segment
 
 2. **Export System**

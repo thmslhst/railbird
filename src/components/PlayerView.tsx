@@ -10,6 +10,7 @@
  * It shares the camera rail with the editor for synchronized positioning.
  */
 
+import * as THREE from "three";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { SplatMesh } from "@sparkjsdev/spark";
 import { Maximize2, Minimize2 } from "lucide-react";
@@ -21,6 +22,11 @@ import {
   type PlayerViewport,
 } from "@/systems/player-viewport";
 import type { CameraRailSystem, ControlPoint } from "@/systems/camera-rail";
+import {
+  createContentRig,
+  fitContentToRig,
+  resetContentRig,
+} from "@/systems/content-rig";
 
 interface PlayerViewProps {
   splatUrl: string | null;
@@ -36,6 +42,7 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
   const sceneRef = useRef<SceneSystem | null>(null);
   const viewportRef = useRef<PlayerViewport | null>(null);
   const splatRef = useRef<SplatMesh | null>(null);
+  const rigRef = useRef<THREE.Group | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [progress, setProgress] = useState(0);
 
@@ -47,6 +54,11 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
     // Create own scene (separate from editor to avoid WebGL conflicts)
     const sceneSystem = createSceneSystem();
     sceneRef.current = sceneSystem;
+
+    // Same content placement as the editor (and neocore-online)
+    const rig = createContentRig();
+    rigRef.current = rig;
+    sceneSystem.add(rig);
 
     const viewport = createPlayerViewport({
       container,
@@ -65,17 +77,18 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
       sceneSystem.dispose();
       viewportRef.current = null;
       sceneRef.current = null;
+      rigRef.current = null;
     };
   }, [rail]);
 
   // Load splat when URL changes
   useEffect(() => {
-    const sceneSystem = sceneRef.current;
-    if (!sceneSystem) return;
+    const rig = rigRef.current;
+    if (!rig) return;
 
     // Remove existing splat
     if (splatRef.current) {
-      sceneSystem.remove(splatRef.current);
+      rig.remove(splatRef.current);
       splatRef.current.dispose();
       splatRef.current = null;
     }
@@ -84,19 +97,24 @@ export function PlayerView({ splatUrl, rail, controlPoints, selectedPointId, cla
 
     // Load new splat
     const splat = new SplatMesh({ url: splatUrl });
-    splat.position.set(0, 0, 0);
-    splat.quaternion.set(1, 0, 0, 0);
+    resetContentRig(rig);
     splatRef.current = splat;
-    sceneSystem.add(splat);
+    rig.add(splat);
+    let isCurrent = true;
     // Load errors are reported by the editor viewport; avoid a duplicate unhandled rejection.
     splat.initialized.then(
-      () => viewportRef.current?.requestRender(),
+      () => {
+        if (!isCurrent) return;
+        fitContentToRig(rig, splat, splat.getBoundingBox());
+        viewportRef.current?.requestRender();
+      },
       () => {}
     );
 
     return () => {
-      if (splatRef.current && sceneRef.current) {
-        sceneRef.current.remove(splatRef.current);
+      isCurrent = false;
+      if (splatRef.current) {
+        splatRef.current.removeFromParent();
         splatRef.current.dispose();
         splatRef.current = null;
       }

@@ -1,44 +1,80 @@
 /**
  * Camera Rail system for Railbird.
- * Manages control points that define the camera path.
- * The rail maps t ∈ [0, 1] → camera pose (position + rotation).
+ *
+ * A rail is an ordered list of keys. Each key stores where the camera is
+ * (`cam`) and the point it looks at (`look`). t ∈ [0, 1] maps to a pose by
+ * sampling two centripetal Catmull-Rom curves — one through the cams, one
+ * through the looks — exactly as neocore-online's `lib/splat-rail.ts` does, so
+ * a rail designed here moves the camera identically on the site.
+ *
+ * Key i sits at t = i / (n - 1): `CatmullRomCurve3.getPoint` is parametrised
+ * per segment, not by arc length.
+ *
+ * The rail is pure data + math: no scroll, no UI, no React, no scene content.
+ * Applying a pose to a camera (`camera.position = position`,
+ * `camera.lookAt(target)`) is the consumer's job.
  */
 
 import * as THREE from "three";
 
+/** Field of view neocore-online renders the rail with. */
+export const DEFAULT_RAIL_FOV = 50;
+
+/** Interpolation shared with neocore-online: centripetal Catmull-Rom. */
+export const RAIL_CURVE_TYPE = "centripetal" as const;
+export const RAIL_CURVE_TENSION = 0.5;
+
+export type Vec3Tuple = [number, number, number];
+
 export interface ControlPoint {
   id: string;
-  position: THREE.Vector3;
-  quaternion: THREE.Quaternion;
+  /** Camera position */
+  cam: THREE.Vector3;
+  /** Look-at target */
+  look: THREE.Vector3;
 }
 
+/** Serializable form of a control point. */
 export interface ControlPointData {
   id: string;
-  position: { x: number; y: number; z: number };
-  quaternion: { x: number; y: number; z: number; w: number };
+  cam: Vec3Tuple;
+  look: Vec3Tuple;
+}
+
+/** Serializable form of the whole rail. */
+export interface RailData {
+  fov: number;
+  points: ControlPointData[];
 }
 
 export interface CameraPose {
   position: THREE.Vector3;
-  quaternion: THREE.Quaternion;
+  target: THREE.Vector3;
 }
 
 export interface CameraRailSystem {
   controlPoints: ControlPoint[];
+  /** Vertical field of view, degrees */
+  fov: number;
 
   // Control point management
-  addPoint: (position: THREE.Vector3, quaternion?: THREE.Quaternion) => ControlPoint;
+  addPoint: (cam: THREE.Vector3, look: THREE.Vector3) => ControlPoint;
   removePoint: (id: string) => void;
-  updatePoint: (id: string, position?: THREE.Vector3, quaternion?: THREE.Quaternion) => void;
+  updatePoint: (
+    id: string,
+    patch: { cam?: THREE.Vector3; look?: THREE.Vector3 }
+  ) => void;
   getPoint: (id: string) => ControlPoint | undefined;
   reorderPoint: (id: string, newIndex: number) => void;
+  /** Transform every key (e.g. to move a rail into another world space). */
+  applyMatrix4: (matrix: THREE.Matrix4) => void;
 
   // Rail interpolation
-  getPose: (t: number) => CameraPose | null;
+  getPose: (t: number, out?: CameraPose) => CameraPose | null;
 
   // Serialization
-  toJSON: () => ControlPointData[];
-  fromJSON: (data: ControlPointData[]) => void;
+  toJSON: () => RailData;
+  fromJSON: (data: RailData) => void;
 
   // Cleanup
   dispose: () => void;
@@ -50,17 +86,34 @@ function generatePointId(): string {
   return `cp_${Date.now()}_${pointCounter++}`;
 }
 
+const toTuple = (v: THREE.Vector3): Vec3Tuple => [v.x, v.y, v.z];
+const fromTuple = (a: Vec3Tuple) => new THREE.Vector3(a[0], a[1], a[2]);
+
 export function createCameraRailSystem(): CameraRailSystem {
   const controlPoints: ControlPoint[] = [];
+  let fov = DEFAULT_RAIL_FOV;
 
-  function addPoint(
-    position: THREE.Vector3,
-    quaternion?: THREE.Quaternion
-  ): ControlPoint {
+  // Reused curves. Their point lists are re-pointed at the current keys on
+  // every sample: a CatmullRomCurve3 precomputes nothing, so this is free and
+  // can never go stale when points are edited.
+  const camCurve = new THREE.CatmullRomCurve3(
+    [],
+    false,
+    RAIL_CURVE_TYPE,
+    RAIL_CURVE_TENSION
+  );
+  const lookCurve = new THREE.CatmullRomCurve3(
+    [],
+    false,
+    RAIL_CURVE_TYPE,
+    RAIL_CURVE_TENSION
+  );
+
+  function addPoint(cam: THREE.Vector3, look: THREE.Vector3): ControlPoint {
     const point: ControlPoint = {
       id: generatePointId(),
-      position: position.clone(),
-      quaternion: quaternion?.clone() ?? new THREE.Quaternion(),
+      cam: cam.clone(),
+      look: look.clone(),
     };
     controlPoints.push(point);
     return point;
@@ -75,18 +128,12 @@ export function createCameraRailSystem(): CameraRailSystem {
 
   function updatePoint(
     id: string,
-    position?: THREE.Vector3,
-    quaternion?: THREE.Quaternion
+    patch: { cam?: THREE.Vector3; look?: THREE.Vector3 }
   ): void {
     const point = controlPoints.find((p) => p.id === id);
-    if (point) {
-      if (position) {
-        point.position.copy(position);
-      }
-      if (quaternion) {
-        point.quaternion.copy(quaternion);
-      }
-    }
+    if (!point) return;
+    if (patch.cam) point.cam.copy(patch.cam);
+    if (patch.look) point.look.copy(patch.look);
   }
 
   function getPoint(id: string): ControlPoint | undefined {
@@ -102,67 +149,54 @@ export function createCameraRailSystem(): CameraRailSystem {
     controlPoints.splice(clampedIndex, 0, point);
   }
 
-  function getPose(t: number): CameraPose | null {
+  function applyMatrix4(matrix: THREE.Matrix4): void {
+    for (const p of controlPoints) {
+      p.cam.applyMatrix4(matrix);
+      p.look.applyMatrix4(matrix);
+    }
+  }
+
+  function getPose(t: number, out?: CameraPose): CameraPose | null {
     if (controlPoints.length === 0) return null;
+
+    const pose = out ?? {
+      position: new THREE.Vector3(),
+      target: new THREE.Vector3(),
+    };
+
     if (controlPoints.length === 1) {
-      return {
-        position: controlPoints[0].position.clone(),
-        quaternion: controlPoints[0].quaternion.clone(),
-      };
+      pose.position.copy(controlPoints[0].cam);
+      pose.target.copy(controlPoints[0].look);
+      return pose;
     }
 
-    // Clamp t to [0, 1]
     const clampedT = Math.max(0, Math.min(1, t));
-
-    // Linear interpolation between control points for now
-    // Future: Catmull-Rom spline interpolation
-    const totalSegments = controlPoints.length - 1;
-    const segmentT = clampedT * totalSegments;
-    const segmentIndex = Math.min(Math.floor(segmentT), totalSegments - 1);
-    const localT = segmentT - segmentIndex;
-
-    const p0 = controlPoints[segmentIndex];
-    const p1 = controlPoints[segmentIndex + 1];
-
-    const position = new THREE.Vector3().lerpVectors(
-      p0.position,
-      p1.position,
-      localT
-    );
-    const quaternion = new THREE.Quaternion().slerpQuaternions(
-      p0.quaternion,
-      p1.quaternion,
-      localT
-    );
-
-    return { position, quaternion };
+    camCurve.points = controlPoints.map((p) => p.cam);
+    lookCurve.points = controlPoints.map((p) => p.look);
+    camCurve.getPoint(clampedT, pose.position);
+    lookCurve.getPoint(clampedT, pose.target);
+    return pose;
   }
 
-  function toJSON(): ControlPointData[] {
-    return controlPoints.map((p) => ({
-      id: p.id,
-      position: { x: p.position.x, y: p.position.y, z: p.position.z },
-      quaternion: {
-        x: p.quaternion.x,
-        y: p.quaternion.y,
-        z: p.quaternion.z,
-        w: p.quaternion.w,
-      },
-    }));
+  function toJSON(): RailData {
+    return {
+      fov,
+      points: controlPoints.map((p) => ({
+        id: p.id,
+        cam: toTuple(p.cam),
+        look: toTuple(p.look),
+      })),
+    };
   }
 
-  function fromJSON(data: ControlPointData[]): void {
+  function fromJSON(data: RailData): void {
+    fov = data.fov;
     controlPoints.length = 0;
-    for (const d of data) {
+    for (const d of data.points) {
       controlPoints.push({
         id: d.id,
-        position: new THREE.Vector3(d.position.x, d.position.y, d.position.z),
-        quaternion: new THREE.Quaternion(
-          d.quaternion.x,
-          d.quaternion.y,
-          d.quaternion.z,
-          d.quaternion.w
-        ),
+        cam: fromTuple(d.cam),
+        look: fromTuple(d.look),
       });
     }
   }
@@ -173,11 +207,18 @@ export function createCameraRailSystem(): CameraRailSystem {
 
   return {
     controlPoints,
+    get fov() {
+      return fov;
+    },
+    set fov(value: number) {
+      fov = value;
+    },
     addPoint,
     removePoint,
     updatePoint,
     getPoint,
     reorderPoint,
+    applyMatrix4,
     getPose,
     toJSON,
     fromJSON,

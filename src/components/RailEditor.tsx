@@ -58,8 +58,8 @@ export function RailEditor({
                   }
                 >
                   <span className="font-mono">
-                    {index + 1}. ({point.position.x.toFixed(1)},{" "}
-                    {point.position.y.toFixed(1)}, {point.position.z.toFixed(1)})
+                    {index + 1}. ({point.cam.x.toFixed(1)},{" "}
+                    {point.cam.y.toFixed(1)}, {point.cam.z.toFixed(1)})
                   </span>
                   <Button
                     variant="ghost"

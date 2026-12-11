@@ -133,7 +133,8 @@ src/
     ├── viewport.ts         # Base renderer + camera
     ├── editor-viewport.ts  # OrbitControls + grid
     ├── player-viewport.ts  # Rail-driven camera
-    └── camera-rail.ts      # Control points + interpolation
+    ├── content-rig.ts      # Puts content in the rail's world space
+    └── camera-rail.ts      # cam/look keys + Catmull-Rom interpolation
 ```
 
 **Key principles:**
@@ -149,25 +150,31 @@ See [architecture.md](./architecture.md) for detailed technical documentation.
 
 ## Export Format
 
-Railbird exports a portable JSON configuration:
+Each rail key is a camera position (`cam`) and the point it looks at (`look`). The camera follows a centripetal Catmull-Rom curve (tension 0.5) through the cams, aims at a second one through the looks, and reaches key *i* at t = i / (n − 1).
+
+Content is placed in a fixed world space so rail coordinates mean the same thing everywhere: rotated by the quaternion (1, 0, 0, 0), scaled so its largest dimension is 10, and centred on its bounding box.
+
+**Export** downloads a portable JSON configuration:
 
 ```json
 {
-  "version": "1.0",
+  "version": "2.0",
   "scene": {
-    "url": "https://example.com/scene.spz"
+    "url": "https://example.com/scene.spz",
+    "fit": { "rotation": [1, 0, 0, 0], "size": 10, "center": "bounding-box" }
   },
   "rail": {
-    "controlPoints": [
-      {
-        "id": "cp-1",
-        "position": [5, 2, 3],
-        "quaternion": [0, 0, 0, 1]
-      }
-    ]
+    "keys": [
+      { "cam": [0, 3.4, 13], "look": [0.2, 2.5, 0] },
+      { "cam": [-4.6, 3.1, 7.6], "look": [0, 2.6, -0.4] }
+    ],
+    "fov": 50,
+    "interpolation": { "type": "catmull-rom", "curveType": "centripetal", "tension": 0.5, "mode": "cam-look" }
   }
 }
 ```
+
+**Copy RAIL** copies the same rail as neocore-online's `RAIL` constant, ready to paste into `lib/splat-rail.ts`. Each key gets a placeholder `at: 'key-n'`: rename it to the id of the page element that holds the key.
 
 This separates your creative work (the camera path) from the rendering implementation, allowing integration with any Three.js setup.
 
@@ -189,7 +196,7 @@ Future support planned for `.glb`, `.gltf`, `.obj`, and other Three.js-compatibl
 
 ## Roadmap
 
-- [ ] Catmull-Rom spline interpolation for smoother paths
+- [x] Catmull-Rom spline interpolation for smoother paths
 - [ ] Timeline scrubber with easing controls
 - [ ] `@railbird/player` embeddable package
 - [ ] Support for glTF/GLB models

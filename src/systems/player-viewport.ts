@@ -28,21 +28,32 @@ export function createPlayerViewport(
 
   let currentProgress = 0;
 
-  // Create base viewport
+  // Create base viewport. Lens matches neocore-online's rail camera
+  // (fov from the rail, near 0.05, far 400) so the preview frames the same.
   const viewport = createViewport({
     container,
     scene,
-    fov: 60,
-    near: 0.1,
-    far: 1000,
+    fov: rail.fov,
+    near: 0.05,
+    far: 400,
   });
 
-  // Set initial camera position if rail has points
+  const pose = {
+    position: new THREE.Vector3(),
+    target: new THREE.Vector3(),
+  };
+
+  // Place the camera on the rail and aim it at the rail's look target,
+  // as neocore-online does: position from the cam curve, then lookAt.
   function updateCameraFromRail(t: number) {
-    const pose = rail.getPose(t);
-    if (pose) {
-      viewport.camera.position.copy(pose.position);
-      viewport.camera.quaternion.copy(pose.quaternion);
+    const camera = viewport.camera;
+    if (camera.fov !== rail.fov) {
+      camera.fov = rail.fov;
+      camera.updateProjectionMatrix();
+    }
+    if (rail.getPose(t, pose)) {
+      camera.position.copy(pose.position);
+      camera.lookAt(pose.target);
     }
     viewport.requestRender();
   }
